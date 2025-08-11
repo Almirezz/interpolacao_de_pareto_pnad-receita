@@ -1,0 +1,245 @@
+---
+title: "Interpolação de Pareto"
+author: "Almirêz Colombani Bispo de Almeida"
+date: "2025-08-08"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+#intalar biblioteca caso necessário
+#install.packages("PNADcIBGE")
+#install.packages("hutils")
+#install.packages("survey")
+
+
+library(PNADcIBGE) #biblioteca para puxar PNADc
+library(tidyverse)#ggplot2 + dplyr
+library(hutils)# trabalhar com pesos
+library(survey)# trabalhar com pesos
+```
+
+#Dados PNADc
+```{r}
+#Baixar Base
+surveyPNAD <- get_pnadc(year = 2023, interview = 5) #objeto survey
+
+#OU
+PNAD <- get_pnadc(year = 2023, interview = 5, labels = F, design = F) #apenas 
+
+# Armazena no HD local arquivo serializado para leituras futuras
+#saveRDS(surveyPNAD,"./surveyPNAD.rds")
+
+#Puxar base
+#surveyPNAD = readRDS("surveyPNAD.rds")
+
+```
+#Tratar base (deflacionar renda de todas as fontes e tirar adultos que não recebem nada)
+```{r}
+var <- c("Ano", "UF", "UPA", "V2003", "V1008", "ID_DOMICILIO", "V1032", "VD4046", "V2009")
+#VD4046 -> rendimento de todas as fontes
+#CO1 -> deflator?
+PNAD_tratada <- PNAD |> mutate(VD4046 = VD4046*CO1 ) |> select(var)|>
+  rename(rendimento_todasfontes = VD4046,
+         peso_dom_comcalib = V1032,
+         numero_selecao_domicilio = V1008,
+         numero_ordem = V2003,
+         idade = V2009
+  )|> unite('id_ind', c('UPA','numero_selecao_domicilio', 'numero_ordem'), remove = FALSE) #juntar colunas para formar um id por individuo
+|> filter(rendimento_todasfontes>0,
+          idade > 17                                                                            )
+
+
+nrow(PNAD_tratada)/nrow(PNAD)  #0.63 seriam as pessoas com renda e maior de 13 anos
+                              #0.62  seriam as pessoas com renda e "maior de idade"
+
+```
+#Salvar
+```{r}
+# Armazena no HD local arquivo serializado para leituras futuras
+saveRDS(PNAD_tratada ,"PNAD_Tratada.rds")
+```
+
+
+#Carregar dados da pnad e receita
+#Os dados da receita tem origem na tabela "Tabela V - Informações da DIRPF 2024 (Ano-Calendário 2023) agrupadas por Centis"
+#dividi ela em 3 planilhas 1-99
+                           99,1 - 99,9
+                           99,91 - 100
+#Renda 4, tabela V 
+```{r}
+receitaCentis <- readxl::read_excel("Centis tratados.xlsx", sheet = "1-99")
+receita2<- readxl::read_excel("Centis tratados.xlsx", sheet = "99,1-99,9")
+receita3 <- readxl::read_excel("Centis tratados.xlsx", sheet = "99,91-100")
+
+column_selecionadas <- c(
+  "Centil",
+  "Quantidade de Contribuintes",
+  "Limite superior de RB4 do Centil",
+  "Soma de RB4 do Centil",
+  "RB4 Acumulado do Centil",
+  "Média de RB4 do Centil",
+  "Imposto Devido",
+  "Total Bens e Direitos"
+)
+
+r1 <- receitaCentis |> select(column_selecionadas)
+r2 <- receita2 |> select(column_selecionadas)
+r3 <- receita3 |> select(column_selecionadas)
+```
+
+#Preparar PNAD para receber os dados da receita
+```{r}
+PNAD_tratada <- readRDS("PNAD_Tratada.rds")
+
+#Colocar em ordem decrescente já que os mais pobres não são obrigados a declarar a renda
+PNAD_tratada <- PNAD_tratada |> arrange(desc(rendimento_todasfontes))
+
+output <- numeric(length(PNAD_tratada$peso_dom_comcalib))
+
+limite <- c(r3$`Quantidade de Contribuintes`[1],  #4067
+             r2$`Quantidade de Contribuintes`[1], #40671
+             r1$`Quantidade de Contribuintes`[1]) #406706
+
+ref <- 1   # onde começa a contar o grupo, na pessoa refº,...
+i <- 1
+fase <- 1
+grupo <- 1
+
+# da primeira pessoa até a última da PNAD
+for(i in 1:length(PNAD_tratada$peso_dom_comcalib)){
+  #Atualizar fase
+  if(fase == 1 & grupo == nrow(r3)){
+    fase = 2
+  }
+  if(fase == 2 & grupo == as.numeric((nrow(r3) + nrow(r2))) ){
+    fase = 3
+  }
+
+soma_grupo <- sum(PNAD_tratada$peso_dom_comcalib[ref:i])
+    
+  #Atualizar grupo
+  if(soma_grupo > limite[fase]){
+    if(grupo == 10) {  #pula para o 12 já que 121-12 = 109
+      grupo <- 12
+    }else if(grupo == 20) {  # Quando estiver no grupo 20, pula para 22
+      grupo <- 22
+    } else {
+      grupo <- grupo + 1  # Incremento normal
+    }
+    
+    ref <- i  # Atualiza referência em todos os casos
+}
+  #devolver número do grupo de cada linha
+  output[i] <- grupo
+}
+
+#Dá 300 e poucos grupos porque estamos transpondo os decis da receita (pessoas que declaram) para uma base de adultos com rendimentos maior que 0 (PNAD_tratada), então a classificação só servirá para os decis que temos na receita, os demais ficaram com a renda inalterada
+#isto é a base da receita tem menos pessoas do que a PNAD (com pesos)
+
+# Juntar vetor com os grupos na PNAD
+PNAD_tratada <- PNAD_tratada |> 
+  mutate(grupo = output,
+         populacao_acumulada = cumsum(peso_dom_comcalib),
+         grupo_001 = 121- grupo) #ajuste para que o Centil da receita coincida com o grupo que fizemos
+
+sum(r1$`Quantidade de Contribuintes`) # 40 milhões
+sum(r2$`Quantidade de Contribuintes`) # 366 mil
+sum(r3$`Quantidade de Contribuintes`) # 40 mil
+
+sum(PNAD_tratada$peso_dom_comcalib) #133 milhões
+
+#juntar planilhas da receita
+receita <- bind_rows(r1,r2,r3)
+
+pnadc_receita <- left_join(PNAD_tratada,receita,
+                           by = c("grupo_001" = "Centil"), keep=TRUE)
+
+
+# Agora, vamos calibrar os dados da PNADc e individulizar o que é proveniente da receita
+mensaliza_e_individualiza <- function(var, cont){
+  (var/12)/cont
+}
+
+pnadc_receita_chique <- pnadc_receita |> group_by(grupo_001) |>
+  mutate(
+renda_anual_todasfontes_centesimo = sum(rendimento_todasfontes*peso_dom_comcalib)*12,
+    
+    fator_expansão = (`Média de RB4 do Centil`*peso_dom_comcalib)/renda_anual_todasfontes_centesimo,
+    
+    rendimento_todasfontes_calibrado = if_else(fator_expansão >= 1, rendimento_todasfontes*fator_expansão,rendimento_todasfontes),
+    across(.cols = c(
+  "Soma de RB4 do Centil",
+  "Imposto Devido",
+  "Total Bens e Direitos"),
+            .fns = ~ mensaliza_e_individualiza( var = .x, cont =`Quantidade de Contribuintes`),
+           .names = "{.col}_individual" ) # Adiciona prefixo "indiv_" aos nomes originais)
+
+            )|>rename(renda_percapita_centil = `Soma de RB4 do Centil_individual`,
+                      imposto_percapita_centil = `Imposto Devido_individual`,
+                      bens_direito_percapita_decil = `Total Bens e Direitos_individual`) |>
+  select(id_ind, peso_dom_comcalib, UF, rendimento_todasfontes, rendimento_todasfontes_calibrado, Centil, grupo_001, fator_expansão, renda_percapita_centil, imposto_percapita_centil, bens_direito_percapita_decil ) |> ungroup()
+
+saveRDS(pnadc_receita_chique, "pnadReceita2023.rds")
+  
+```
+
+
+#Resultados
+```{r}
+# Descrição da Base -------------------------------------------------------
+#pnadReceita <- pnadc_receita_chique
+#ou
+pnadReceita <- readRDS("pnadReceita2023.rds")
+
+
+cores_made <- c("#45ff66", "#eb52ff", "#3366ff","#feff41")
+pnadReceita <- pnadReceita |> mutate(centis_sem_receita = weighted_ntile(rendimento_todasfontes, peso_dom_comcalib, 100))
+
+#Colocar a renda da pnad nas pessoas que não declararam
+pnadReceita$renda_irpfepnad <- coalesce(pnadReceita$rendimento_todasfontes_calibrado, pnadReceita$rendimento_todasfontes)
+
+pnadReceita <- pnadReceita |> mutate(centis_receita = weighted_ntile(renda_irpfepnad, peso_dom_comcalib, 100))
+
+renda_media_sem_receita <- pnadReceita |> group_by(centis_sem_receita) %>% summarise("Renda Média Sem Correção" = sum(rendimento_todasfontes*peso_dom_comcalib)/sum(peso_dom_comcalib))
+
+renda_media_com_receita <- pnadReceita |> group_by(centis_receita) |> summarise("Renda Média Com Correção" = sum(renda_irpfepnad*peso_dom_comcalib)/sum(peso_dom_comcalib))
+
+renda_media_com_receita <- renda_media_com_receita |> rename(centis = centis_receita)
+#com receita os centis começam com 2500 porque esse é o mínimo para declarar nesse ano
+renda_media_sem_receita <- renda_media_sem_receita |> rename(centis = centis_sem_receita)
+
+#install.packages("acid")
+
+giniAntes <- acid::weighted.gini(pnadReceita$rendimento_todasfontes, pnadReceita$peso_dom_comcalib)
+giniDepois <- acid::weighted.gini(pnadReceita$renda_irpfepnad, pnadReceita$peso_dom_comcalib)
+```
+
+```{r}
+df_final <- renda_media_com_receita %>% left_join(renda_media_sem_receita, by="centis")
+df_long <- df_final %>%
+  pivot_longer(
+    cols = -centis,
+    names_to = "Base de Dados",
+    values_to = "Renda"
+  )
+
+p <- ggplot(data = df_long, aes(x=centis, y=Renda, color = `Base de Dados`)) + 
+  geom_line() + 
+  scale_color_manual(values=c("Renda Média Com Correção"="#eb52ff",
+                              "Renda Média Sem Correção"="#3366ff")) +
+  theme_classic() + 
+  theme(legend.title = element_blank()) + 
+  xlab("Centil na Distribuição de Renda")
+
+p
+
+```
+
+
+
+
+
