@@ -25,16 +25,19 @@ library(survey)# trabalhar com pesos
 #Dados PNADc
 ```{r}
 #Baixar Base
-surveyPNAD <- get_pnadc(year = 2023, interview = 5) #objeto survey
+#surveyPNAD <- get_pnadc(year = 2023, interview = 5) #objeto survey
 
 #OU
-PNAD <- get_pnadc(year = 2023, interview = 5, labels = F, design = F) #apenas 
+#PNAD <- get_pnadc(year = 2023, interview = 5, labels = F, design = F) #apenas 
 
 # Armazena no HD local arquivo serializado para leituras futuras
 #saveRDS(surveyPNAD,"./surveyPNAD.rds")
+#saveRDS(PNAD,"./PNAD.rds")
 
-#Puxar base
-#surveyPNAD = readRDS("surveyPNAD.rds")
+
+#surveyPNAD <- readRDS("surveyPNAD.rds")
+
+PNAD <- readRDS("PNAD.rds")
 
 ```
 #Tratar base (deflacionar renda de todas as fontes e tirar adultos que não recebem nada)
@@ -48,8 +51,8 @@ PNAD_tratada <- PNAD |> mutate(VD4046 = VD4046*CO1 ) |> select(var)|>
          numero_selecao_domicilio = V1008,
          numero_ordem = V2003,
          idade = V2009
-  )|> unite('id_ind', c('UPA','numero_selecao_domicilio', 'numero_ordem'), remove = FALSE) #juntar colunas para formar um id por individuo
-|> filter(rendimento_todasfontes>0,
+  )|> unite('id_ind', c('UPA','numero_selecao_domicilio', 'numero_ordem'), remove = FALSE)|> #juntar colunas para formar um id por individuo
+ filter(rendimento_todasfontes>0,
           idade > 17                                                                            )
 
 
@@ -168,7 +171,7 @@ pnadc_receita_chique <- pnadc_receita |> group_by(grupo_001) |>
   mutate(
 renda_anual_todasfontes_centesimo = sum(rendimento_todasfontes*peso_dom_comcalib)*12,
     
-    fator_expansão = (`Média de RB4 do Centil`*peso_dom_comcalib)/renda_anual_todasfontes_centesimo,
+    fator_expansão = `Soma de RB4 do Centil`/renda_anual_todasfontes_centesimo,
     
     rendimento_todasfontes_calibrado = if_else(fator_expansão >= 1, rendimento_todasfontes*fator_expansão,rendimento_todasfontes),
     across(.cols = c(
@@ -181,7 +184,7 @@ renda_anual_todasfontes_centesimo = sum(rendimento_todasfontes*peso_dom_comcalib
             )|>rename(renda_percapita_centil = `Soma de RB4 do Centil_individual`,
                       imposto_percapita_centil = `Imposto Devido_individual`,
                       bens_direito_percapita_decil = `Total Bens e Direitos_individual`) |>
-  select(id_ind, peso_dom_comcalib, UF, rendimento_todasfontes, rendimento_todasfontes_calibrado, Centil, grupo_001, fator_expansão, renda_percapita_centil, imposto_percapita_centil, bens_direito_percapita_decil ) |> ungroup()
+  select(id_ind, peso_dom_comcalib, UF, rendimento_todasfontes,renda_anual_todasfontes_centesimo, rendimento_todasfontes_calibrado, Centil, grupo_001, fator_expansão, renda_percapita_centil, imposto_percapita_centil, bens_direito_percapita_decil ) |> ungroup()
 
 saveRDS(pnadc_receita_chique, "pnadReceita2023.rds")
   
